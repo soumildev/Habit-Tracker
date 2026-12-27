@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import List, Optional
 
-from . import storage, ui
+from . import storage, ui, record_habit
 from .models import Habit, describe_days, parse_days
 from .streaks import best_streak, current_streak
 

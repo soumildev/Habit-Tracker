@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from datetime import date, timedelta
 from pathlib import Path
 from typing import List, Optional
 
-from . import storage, ui, record_habit
+from . import storage, ui
 from .models import Habit, describe_days, parse_days
 from .streaks import best_streak, current_streak
 
@@ -104,6 +105,48 @@ def cmd_list(habits: List[Habit], today: date) -> None:
               f"total {len(h.done)}")
 
 
+FILLER = {"a", "an", "the", "and", "i", "my", "to", "of", "for", "at", "in",
+          "on", "did", "some", "today", "yesterday"}
+NEGATIONS = re.compile(
+    r"\b(not|no|never|skip|skipped|missed|forgot|cannot|cant|wont|dont|didnt|"
+    r"couldnt|havent|wasnt)\b|n['\u2019]t\b")
+
+
+def handle_log(habits: List[Habit], text: str, today: date, path: Path) -> None:
+    """Check off the habits mentioned in freeform text.
+
+    Full habit names are matched first, then a single habit sharing a word
+    with what is left. Nothing is recorded if the text is unclear.
+    """
+    rest = " ".join(text.lower().split())
+    targets: List[Habit] = []
+    for habit in sorted(habits, key=lambda h: len(h.name), reverse=True):
+        name = " ".join(habit.name.lower().split())
+        pattern = rf"(?<!\w){re.escape(name)}(?!\w)"
+        if re.search(pattern, rest):
+            targets.append(habit)
+            rest = re.sub(pattern, " ", rest)
+
+    if NEGATIONS.search(rest):
+        raise UserError("Sounds like that one didn't happen, so I logged nothing. "
+                        "That's okay.")
+
+    words = set(re.findall(r"\w+", rest)) - FILLER
+    partial = [h for h in habits if h not in targets
+               and words & (set(re.findall(r"\w+", h.name.lower())) - FILLER)]
+    if len(partial) > 1:
+        options = ", ".join(f"{h.id}={h.name}" for h in partial)
+        raise UserError(f"Not sure which you mean: {options}. "
+                        "Nothing logged; try: habit done <number>")
+    targets += partial
+    if not targets:
+        raise UserError("I couldn't match that to a habit. See them with: habit list")
+
+    yesterday = re.search(r"\byesterday\b", rest)
+    day = today - timedelta(days=1) if yesterday else today
+    mark(habits, targets, day, today, path)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Define commands. Running ``habit`` alone means ``habit check``."""
     parser = argparse.ArgumentParser(
@@ -122,6 +165,9 @@ def build_parser() -> argparse.ArgumentParser:
         cmd = sub.add_parser(name, help=text)
         cmd.add_argument("habits", nargs="+", help="number or part of name")
         cmd.add_argument("-y", "--yesterday", action="store_true")
+
+    log = sub.add_parser("log", help="check off habits from plain text")
+    log.add_argument("text", nargs="+", help="e.g. drank water yesterday")
 
     edit = sub.add_parser("edit", help="rename or reschedule")
     edit.add_argument("habit")
@@ -166,6 +212,8 @@ def run(args: argparse.Namespace, today: date, path: Path) -> None:
                 habit.done.discard(day)
             storage.save(path, habits)
             print("Unchecked: " + ", ".join(h.name for h in targets))
+    elif command == "log":
+        handle_log(habits, " ".join(args.text), today, path)
     elif command == "edit":
         habit = find(habits, args.habit)
         if args.name is None and args.days is None:
